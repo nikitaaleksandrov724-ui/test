@@ -2,13 +2,16 @@ import * as THREE from 'three';
 import { OrbitControls } from 'three/addons/controls/OrbitControls.js';
 import { RoomEnvironment } from 'three/addons/environments/RoomEnvironment.js';
 import { components } from './components.js';
+import { buildCar } from './car.js';
+import { resolveInfo } from './info.js';
+import { TweenManager, tweenObject } from './anim.js';
+
+// ============================================================
+// RENDERER / SCENE / CAMERA
+// ============================================================
 
 const canvas = document.getElementById('canvas');
-const renderer = new THREE.WebGLRenderer({
-  canvas,
-  antialias: true,
-  powerPreference: 'high-performance',
-});
+const renderer = new THREE.WebGLRenderer({ canvas, antialias: true, powerPreference: 'high-performance' });
 renderer.setPixelRatio(Math.min(window.devicePixelRatio, 2));
 renderer.outputColorSpace = THREE.SRGBColorSpace;
 renderer.toneMapping = THREE.ACESFilmicToneMapping;
@@ -17,165 +20,603 @@ renderer.shadowMap.enabled = true;
 renderer.shadowMap.type = THREE.PCFSoftShadowMap;
 
 const scene = new THREE.Scene();
-scene.background = null;
-scene.fog = new THREE.Fog(0x0a0d12, 18, 60);
+scene.fog = new THREE.Fog(0x0a0d12, 25, 80);
 
 const pmrem = new THREE.PMREMGenerator(renderer);
 scene.environment = pmrem.fromScene(new RoomEnvironment(), 0.04).texture;
 
 const camera = new THREE.PerspectiveCamera(38, 1, 0.1, 200);
-camera.position.set(5, 3.5, 6);
+camera.position.set(7, 4, 7);
 
 const controls = new OrbitControls(camera, canvas);
 controls.enableDamping = true;
 controls.dampingFactor = 0.08;
-controls.minDistance = 1.5;
-controls.maxDistance = 25;
-controls.target.set(0, 0.5, 0);
+controls.minDistance = 1.2;
+controls.maxDistance = 30;
+controls.target.set(0, 1, 0);
 
-// Lighting — three-point rig for realism
-const keyLight = new THREE.DirectionalLight(0xfff1d6, 2.4);
-keyLight.position.set(6, 9, 5);
+// Lights
+const keyLight = new THREE.DirectionalLight(0xfff1d6, 2.5);
+keyLight.position.set(7, 10, 6);
 keyLight.castShadow = true;
 keyLight.shadow.mapSize.set(2048, 2048);
-keyLight.shadow.camera.left = -8;
-keyLight.shadow.camera.right = 8;
-keyLight.shadow.camera.top = 8;
-keyLight.shadow.camera.bottom = -8;
+keyLight.shadow.camera.left = -10;
+keyLight.shadow.camera.right = 10;
+keyLight.shadow.camera.top = 10;
+keyLight.shadow.camera.bottom = -10;
 keyLight.shadow.camera.near = 0.5;
-keyLight.shadow.camera.far = 30;
+keyLight.shadow.camera.far = 35;
 keyLight.shadow.bias = -0.0005;
 keyLight.shadow.normalBias = 0.02;
 scene.add(keyLight);
 
-const fillLight = new THREE.DirectionalLight(0x88a8ff, 0.7);
-fillLight.position.set(-5, 4, -3);
-scene.add(fillLight);
+scene.add(new THREE.DirectionalLight(0x88a8ff, 0.7).translateOnAxis(new THREE.Vector3(-1, 0.5, -0.5).normalize(), 5));
+const fill2 = new THREE.DirectionalLight(0xffb072, 0.85);
+fill2.position.set(-3, 3, 7); scene.add(fill2);
+scene.add(new THREE.AmbientLight(0xffffff, 0.18));
 
-const rimLight = new THREE.DirectionalLight(0xffb072, 0.9);
-rimLight.position.set(-3, 2, 6);
-scene.add(rimLight);
-
-const ambient = new THREE.AmbientLight(0xffffff, 0.15);
-scene.add(ambient);
-
-// Floor — subtle reflective stage
-const floorGeo = new THREE.CircleGeometry(20, 64);
-const floorMat = new THREE.MeshStandardMaterial({
-  color: 0x141821,
-  roughness: 0.55,
-  metalness: 0.25,
-});
-const floor = new THREE.Mesh(floorGeo, floorMat);
+// Floor
+const floor = new THREE.Mesh(
+  new THREE.CircleGeometry(25, 64),
+  new THREE.MeshStandardMaterial({ color: 0x141821, roughness: 0.6, metalness: 0.25 }),
+);
 floor.rotation.x = -Math.PI / 2;
-floor.position.y = -0.5;
+floor.position.y = 0;
 floor.receiveShadow = true;
 scene.add(floor);
 
-// Subtle grid for sense of scale
-const grid = new THREE.GridHelper(30, 60, 0x1f2733, 0x161b23);
+const grid = new THREE.GridHelper(40, 80, 0x1f2733, 0x161b23);
 grid.material.transparent = true;
-grid.material.opacity = 0.5;
-grid.position.y = -0.499;
+grid.material.opacity = 0.45;
+grid.position.y = 0.001;
 scene.add(grid);
 
-// Container that hosts the currently-loaded component
-const stage = new THREE.Group();
-scene.add(stage);
+// ============================================================
+// SCENE CONTENT
+// ============================================================
 
-let activeComponent = null;
-let activeKey = null;
-let autorotate = false;
-let wireframe = false;
+const { car, parts } = buildCar();
+scene.add(car);
 
-function clearStage() {
-  while (stage.children.length) {
-    const obj = stage.children[0];
-    stage.remove(obj);
-    obj.traverse((c) => {
-      if (c.geometry) c.geometry.dispose();
-      if (c.material) {
-        const mats = Array.isArray(c.material) ? c.material : [c.material];
-        mats.forEach((m) => m.dispose());
-      }
-    });
+// Detail-mode stage (separate from car, used to view single high-detail component)
+const detailStage = new THREE.Group();
+detailStage.visible = false;
+scene.add(detailStage);
+
+const tweens = new TweenManager();
+
+// ============================================================
+// STATE
+// ============================================================
+
+const state = {
+  mode: 'car',           // 'car' | 'detail'
+  hoodOpen: false,
+  activePartId: null,    // currently extracted part
+  autorotate: false,
+  wireframe: false,
+  // For restoring camera when leaving detail mode
+  savedCam: null,
+};
+
+// ============================================================
+// HELPERS
+// ============================================================
+
+const raycaster = new THREE.Raycaster();
+const mouse = new THREE.Vector2();
+
+function findPartFromIntersect(intersects) {
+  for (const hit of intersects) {
+    let n = hit.object;
+    while (n) {
+      if (n.userData?.part) return n;
+      n = n.parent;
+    }
   }
+  return null;
 }
 
-function loadComponent(key) {
-  if (activeKey === key) return;
-  const comp = components[key];
-  if (!comp) return;
+function pickerObjects() {
+  // Pick from all part groups (this also covers children since we walk up)
+  return Object.values(parts);
+}
 
-  clearStage();
-  const group = comp.build();
-  group.traverse((c) => {
-    if (c.isMesh) {
-      c.castShadow = true;
-      c.receiveShadow = true;
+function isPartInteractable(part) {
+  const meta = part.userData.part;
+  if (meta.requiresHoodOpen && !state.hoodOpen) return false;
+  // Spark plugs only after engine has been "popped" — i.e., engine is the active part
+  if (meta.hiddenUntilEngine && state.activePartId !== 'engine') return false;
+  return true;
+}
+
+function applyWireframe(root, on) {
+  root.traverse((c) => {
+    if (c.isMesh && c.material) {
+      const mats = Array.isArray(c.material) ? c.material : [c.material];
+      mats.forEach((m) => { if ('wireframe' in m) m.wireframe = on; });
     }
   });
-  stage.add(group);
-  activeComponent = group;
-  activeKey = key;
-  applyWireframe();
-
-  document.getElementById('title').textContent = comp.name;
-  document.getElementById('category').textContent = comp.category;
-  document.getElementById('what').textContent = comp.what;
-  document.getElementById('how').textContent = comp.how;
-  document.getElementById('why').textContent = comp.why;
-
-  const specsEl = document.getElementById('specs');
-  specsEl.innerHTML = '';
-  (comp.specs || []).forEach(([k, v]) => {
-    const li = document.createElement('li');
-    li.innerHTML = `<span>${k}</span><span>${v}</span>`;
-    specsEl.appendChild(li);
-  });
-
-  document.querySelectorAll('.item').forEach((el) => {
-    el.classList.toggle('active', el.dataset.key === key);
-  });
-
-  controls.target.set(0, 0.5, 0);
-  camera.position.set(5, 3.5, 6);
 }
 
-function buildSidebar() {
-  const listEl = document.getElementById('component-list');
-  const grouped = {};
-  Object.entries(components).forEach(([key, c]) => {
-    if (!grouped[c.category]) grouped[c.category] = [];
-    grouped[c.category].push({ key, ...c });
+// ============================================================
+// HIGHLIGHT (emissive on hover/active)
+// ============================================================
+
+const originalEmissive = new WeakMap();
+function setHighlight(part, on, color = 0xff6b1f, strength = 0.45) {
+  part.traverse((c) => {
+    if (!c.isMesh || !c.material) return;
+    const mats = Array.isArray(c.material) ? c.material : [c.material];
+    mats.forEach((m) => {
+      if (!('emissive' in m)) return;
+      if (on) {
+        if (!originalEmissive.has(m)) {
+          originalEmissive.set(m, { color: m.emissive.clone(), intensity: m.emissiveIntensity });
+        }
+        m.emissive.setHex(color);
+        m.emissiveIntensity = strength;
+      } else {
+        const orig = originalEmissive.get(m);
+        if (orig) {
+          m.emissive.copy(orig.color);
+          m.emissiveIntensity = orig.intensity;
+          originalEmissive.delete(m);
+        }
+      }
+    });
   });
-  Object.entries(grouped).forEach(([cat, items]) => {
+}
+
+// ============================================================
+// HOOD / TRUNK ANIMATION (rotation around hinge)
+// ============================================================
+
+function setHinged(part, openState) {
+  const meta = part.userData.part;
+  const target = openState ? meta.openRot : meta.restRot;
+  const axis = meta.axis || 'z';
+  const fromVal = part.rotation[axis];
+  tweenObject(
+    part.rotation,
+    { [axis]: fromVal },
+    { [axis]: target },
+    700,
+    tweens,
+    null,
+    `rot_${meta.id}`,
+  );
+}
+
+function setHoodOpen(open) {
+  if (state.hoodOpen === open) return;
+  state.hoodOpen = open;
+  setHinged(parts.hood, open);
+  document.getElementById('hood-toggle').textContent = open ? 'Закрыть капот' : 'Открыть капот';
+  // If hood closes while a bay part is active, retract it
+  if (!open && state.activePartId) {
+    const active = parts[state.activePartId];
+    const meta = active?.userData.part;
+    if (meta?.requiresHoodOpen || meta?.hiddenUntilEngine) {
+      retractPart(active);
+      setHighlight(active, false);
+      state.activePartId = null;
+      showInfo(null);
+    }
+  }
+  renderSidebar();
+}
+
+// ============================================================
+// EXTRACT / RETRACT
+// ============================================================
+
+function extractPart(part) {
+  const meta = part.userData.part;
+  if (meta.hinge) {
+    setHinged(part, true);
+    return;
+  }
+  if (!meta.extractDir) return;
+  const dest = meta.restPosition.clone().add(meta.extractDir);
+  tweenObject(
+    part.position,
+    { x: part.position.x, y: part.position.y, z: part.position.z },
+    { x: dest.x, y: dest.y, z: dest.z },
+    600,
+    tweens,
+    null,
+    `pos_${meta.id}`,
+  );
+}
+
+function retractPart(part) {
+  const meta = part.userData.part;
+  if (meta.hinge) {
+    setHinged(part, false);
+    return;
+  }
+  const dest = meta.restPosition;
+  tweenObject(
+    part.position,
+    { x: part.position.x, y: part.position.y, z: part.position.z },
+    { x: dest.x, y: dest.y, z: dest.z },
+    600,
+    tweens,
+    null,
+    `pos_${meta.id}`,
+  );
+}
+
+function focusPart(part) {
+  // Aim camera so the part is centred. Compute its world position.
+  const target = new THREE.Vector3();
+  part.getWorldPosition(target);
+  // Pick a slightly raised offset
+  const offset = new THREE.Vector3(3, 2, 3);
+  const camDest = target.clone().add(offset);
+  tweenObject(
+    controls.target,
+    { x: controls.target.x, y: controls.target.y, z: controls.target.z },
+    { x: target.x, y: target.y, z: target.z },
+    700, tweens, null, 'cam_target',
+  );
+  tweenObject(
+    camera.position,
+    { x: camera.position.x, y: camera.position.y, z: camera.position.z },
+    { x: camDest.x, y: camDest.y, z: camDest.z },
+    700, tweens, null, 'cam_pos',
+  );
+}
+
+// ============================================================
+// PART SELECTION
+// ============================================================
+
+function selectPart(id) {
+  const part = parts[id];
+  if (!part) return;
+  const meta = part.userData.part;
+
+  // Hood is special: clicking it toggles open/closed state (just like the
+  // dedicated button), and also marks it as the active part for info display.
+  if (id === 'hood') {
+    if (state.activePartId === 'hood') {
+      setHoodOpen(false);
+      setHighlight(part, false);
+      state.activePartId = null;
+      showInfo(null);
+    } else {
+      setHoodOpen(true);
+      setHighlight(part, true);
+      focusPart(part);
+      state.activePartId = 'hood';
+      showInfo('hood');
+    }
+    updateSidebarActive();
+    return;
+  }
+
+  // Gating: if this part needs the hood open or the engine selected first,
+  // chain those steps.
+  if (meta.requiresHoodOpen && !state.hoodOpen) {
+    setHoodOpen(true);
+    setTimeout(() => selectPart(id), 750);
+    return;
+  }
+  if (meta.hiddenUntilEngine && state.activePartId !== 'engine') {
+    selectPart('engine');
+    setTimeout(() => selectPart(id), 750);
+    return;
+  }
+
+  // Clicking the currently active part deselects (retracts) it.
+  if (state.activePartId === id) {
+    retractPart(part);
+    setHighlight(part, false);
+    state.activePartId = null;
+    showInfo(null);
+    updateSidebarActive();
+    return;
+  }
+
+  // Retract previously active part, unless it's a required ancestor of
+  // the newly selected one.
+  if (state.activePartId) {
+    const prev = parts[state.activePartId];
+    const prevId = state.activePartId;
+    const newDependsOnPrev =
+      (prevId === 'engine' && meta.hiddenUntilEngine);
+    if (prev && !newDependsOnPrev) {
+      retractPart(prev);
+      setHighlight(prev, false);
+    }
+  }
+
+  extractPart(part);
+  setHighlight(part, true);
+  focusPart(part);
+  state.activePartId = id;
+  showInfo(id);
+  updateSidebarActive();
+}
+
+// ============================================================
+// SIDEBAR
+// ============================================================
+
+const sidebarGroups = [
+  { id: 'exterior', label: 'Кузов и экстерьер' },
+  { id: 'bay', label: 'Под капотом', requiresHoodOpen: true },
+  { id: 'engine_internal', label: 'Внутри двигателя', requiresEngine: true },
+  { id: 'chassis', label: 'Ходовая часть' },
+];
+
+function renderSidebar() {
+  const listEl = document.getElementById('component-list');
+  listEl.innerHTML = '';
+  const grouped = {};
+  for (const [id, p] of Object.entries(parts)) {
+    const meta = p.userData.part;
+    let g = meta.group;
+    if (meta.hiddenUntilEngine) g = 'engine_internal';
+    if (!grouped[g]) grouped[g] = [];
+    grouped[g].push({ id, name: meta.name, meta });
+  }
+
+  // Deduplicate door entries (4 doors collapse visually in sidebar? we'll keep all 4 since they're distinct)
+
+  sidebarGroups.forEach((section) => {
+    const items = grouped[section.id];
+    if (!items || !items.length) return;
+    const lockedHood = section.requiresHoodOpen && !state.hoodOpen;
+    const lockedEng = section.requiresEngine && state.activePartId !== 'engine';
+
     const label = document.createElement('div');
     label.className = 'cat-label';
-    label.textContent = cat;
+    label.textContent = section.label + (lockedHood ? ' (закрыто)' : lockedEng ? ' (откройте двигатель)' : '');
     listEl.appendChild(label);
-    items.forEach((item) => {
+
+    items.forEach((it) => {
       const el = document.createElement('div');
       el.className = 'item';
-      el.dataset.key = item.key;
-      el.innerHTML = `<span class="dot"></span><span>${item.name}</span>`;
-      el.addEventListener('click', () => loadComponent(item.key));
+      el.dataset.partId = it.id;
+      if (lockedHood || lockedEng) el.classList.add('locked');
+      el.innerHTML = `<span class="dot"></span><span>${it.name}</span>`;
+      el.addEventListener('click', () => {
+        if (lockedHood) {
+          setHoodOpen(true);
+          setTimeout(() => selectPart(it.id), 750);
+          return;
+        }
+        if (lockedEng) {
+          selectPart('engine');
+          return;
+        }
+        selectPart(it.id);
+      });
       listEl.appendChild(el);
     });
   });
+
+  updateSidebarActive();
 }
 
-function applyWireframe() {
-  if (!activeComponent) return;
-  activeComponent.traverse((c) => {
-    if (c.isMesh && c.material) {
-      const mats = Array.isArray(c.material) ? c.material : [c.material];
-      mats.forEach((m) => {
-        if ('wireframe' in m) m.wireframe = wireframe;
-      });
-    }
+function updateSidebarActive() {
+  document.querySelectorAll('.item').forEach((el) => {
+    el.classList.toggle('active', el.dataset.partId === state.activePartId);
   });
 }
+
+// ============================================================
+// INFO PANEL
+// ============================================================
+
+function showInfo(id) {
+  const panel = document.getElementById('info-panel');
+  if (!id) {
+    document.getElementById('title').textContent = 'Анатомия автомобиля';
+    document.getElementById('category').textContent = 'выберите деталь';
+    document.getElementById('what').textContent = 'Кликните по любой детали машины или выберите её в списке слева. Капот можно открыть, чтобы получить доступ к моторному отсеку. Свечи зажигания становятся доступны после клика по двигателю.';
+    document.getElementById('how').textContent = '';
+    document.getElementById('why').textContent = '';
+    document.getElementById('facts').textContent = '';
+    document.getElementById('issues').textContent = '';
+    document.getElementById('detail-btn').style.display = 'none';
+    return;
+  }
+  const part = parts[id];
+  const meta = part.userData.part;
+  const info = resolveInfo(id);
+  if (!info) return;
+  document.getElementById('title').textContent = meta.name;
+  document.getElementById('category').textContent = info.category;
+  document.getElementById('what').textContent = info.what;
+  document.getElementById('how').textContent = info.how;
+  document.getElementById('why').textContent = info.why;
+  document.getElementById('facts').textContent = info.facts || '';
+  document.getElementById('issues').textContent = info.issues || '';
+
+  // Detail button only if there's a corresponding component builder
+  const dBtn = document.getElementById('detail-btn');
+  if (meta.detailKey && components[meta.detailKey]) {
+    dBtn.style.display = '';
+    dBtn.dataset.detailKey = meta.detailKey;
+    dBtn.dataset.partName = meta.name;
+  } else {
+    dBtn.style.display = 'none';
+  }
+}
+
+// ============================================================
+// DETAIL MODE
+// ============================================================
+
+function enterDetailMode(detailKey, displayName) {
+  const comp = components[detailKey];
+  if (!comp) return;
+  state.mode = 'detail';
+  state.savedCam = {
+    pos: camera.position.clone(),
+    tgt: controls.target.clone(),
+  };
+
+  // Hide car, show detail
+  car.visible = false;
+  detailStage.visible = true;
+  // Clear previous detail content
+  while (detailStage.children.length) {
+    const obj = detailStage.children[0];
+    detailStage.remove(obj);
+    obj.traverse((c) => {
+      if (c.geometry) c.geometry.dispose();
+      if (c.material) {
+        const ms = Array.isArray(c.material) ? c.material : [c.material];
+        ms.forEach((m) => m.dispose());
+      }
+    });
+  }
+  const built = comp.build();
+  built.traverse((c) => {
+    if (c.isMesh) { c.castShadow = true; c.receiveShadow = true; }
+  });
+  detailStage.add(built);
+  if (state.wireframe) applyWireframe(detailStage, true);
+
+  // Move camera to look at detail stage from a nice angle
+  controls.target.set(0, 0.7, 0);
+  camera.position.set(4.5, 3, 4.5);
+
+  // UI changes
+  document.getElementById('detail-overlay').classList.add('visible');
+  document.getElementById('detail-name').textContent = displayName || comp.name;
+  document.getElementById('detail-info').innerHTML = `
+    <h3>Что это</h3><p>${comp.what}</p>
+    <h3>Как работает</h3><p>${comp.how}</p>
+    <h3>Зачем нужно</h3><p>${comp.why}</p>
+    ${comp.specs ? `<h3>Характерные параметры</h3><ul>${comp.specs.map(([k, v]) => `<li><span>${k}</span><span>${v}</span></li>`).join('')}</ul>` : ''}
+  `;
+}
+
+function exitDetailMode() {
+  if (state.mode !== 'detail') return;
+  state.mode = 'car';
+  car.visible = true;
+  detailStage.visible = false;
+  document.getElementById('detail-overlay').classList.remove('visible');
+  if (state.savedCam) {
+    camera.position.copy(state.savedCam.pos);
+    controls.target.copy(state.savedCam.tgt);
+    state.savedCam = null;
+  }
+}
+
+// ============================================================
+// INPUT / EVENTS
+// ============================================================
+
+let hoverPart = null;
+
+function updateMouse(ev) {
+  const rect = canvas.getBoundingClientRect();
+  mouse.x = ((ev.clientX - rect.left) / rect.width) * 2 - 1;
+  mouse.y = -((ev.clientY - rect.top) / rect.height) * 2 + 1;
+}
+
+canvas.addEventListener('pointermove', (ev) => {
+  if (state.mode !== 'car') return;
+  updateMouse(ev);
+  raycaster.setFromCamera(mouse, camera);
+  const hits = raycaster.intersectObjects(pickerObjects(), true);
+  const found = findPartFromIntersect(hits);
+  if (found !== hoverPart) {
+    if (hoverPart && hoverPart.userData.part.id !== state.activePartId) {
+      setHighlight(hoverPart, false);
+    }
+    hoverPart = found && isPartInteractable(found) ? found : null;
+    if (hoverPart && hoverPart.userData.part.id !== state.activePartId) {
+      setHighlight(hoverPart, true, 0xffaa55, 0.25);
+    }
+    canvas.style.cursor = hoverPart ? 'pointer' : 'grab';
+  }
+});
+
+canvas.addEventListener('pointerdown', (ev) => {
+  // Mark down position to distinguish click from drag
+  canvas._downX = ev.clientX;
+  canvas._downY = ev.clientY;
+});
+
+canvas.addEventListener('pointerup', (ev) => {
+  if (state.mode !== 'car') return;
+  const dx = Math.abs(ev.clientX - (canvas._downX ?? ev.clientX));
+  const dy = Math.abs(ev.clientY - (canvas._downY ?? ev.clientY));
+  if (dx > 4 || dy > 4) return; // drag, not click
+  updateMouse(ev);
+  raycaster.setFromCamera(mouse, camera);
+  const hits = raycaster.intersectObjects(pickerObjects(), true);
+  const found = findPartFromIntersect(hits);
+  if (found && isPartInteractable(found)) {
+    selectPart(found.userData.part.id);
+  }
+});
+
+window.addEventListener('keydown', (ev) => {
+  if (ev.key === 'Escape') {
+    if (state.mode === 'detail') exitDetailMode();
+    else if (state.activePartId) selectPart(state.activePartId); // retract
+  }
+});
+
+// UI buttons
+document.getElementById('hood-toggle').addEventListener('click', () => {
+  setHoodOpen(!state.hoodOpen);
+});
+
+document.getElementById('reset-view').addEventListener('click', () => {
+  if (state.mode === 'detail') {
+    camera.position.set(4.5, 3, 4.5);
+    controls.target.set(0, 0.7, 0);
+  } else {
+    camera.position.set(7, 4, 7);
+    controls.target.set(0, 1, 0);
+  }
+});
+
+document.getElementById('autorotate').addEventListener('change', (ev) => {
+  state.autorotate = ev.target.checked;
+  controls.autoRotate = ev.target.checked;
+  controls.autoRotateSpeed = 0.6;
+});
+
+document.getElementById('wireframe').addEventListener('change', (ev) => {
+  state.wireframe = ev.target.checked;
+  applyWireframe(car, ev.target.checked);
+  applyWireframe(detailStage, ev.target.checked);
+});
+
+canvas.addEventListener('pointerleave', () => {
+  if (hoverPart && hoverPart.userData.part.id !== state.activePartId) {
+    setHighlight(hoverPart, false);
+  }
+  hoverPart = null;
+});
+
+document.getElementById('detail-btn').addEventListener('click', (ev) => {
+  const key = ev.currentTarget.dataset.detailKey;
+  const name = ev.currentTarget.dataset.partName;
+  if (key) enterDetailMode(key, name);
+});
+
+document.getElementById('detail-close').addEventListener('click', exitDetailMode);
+
+document.getElementById('toggle-info').addEventListener('click', () => {
+  document.getElementById('info-panel').classList.toggle('collapsed');
+});
+
+// ============================================================
+// RENDER LOOP
+// ============================================================
 
 function resize() {
   const w = canvas.clientWidth;
@@ -191,33 +632,13 @@ const clock = new THREE.Clock();
 function tick() {
   resize();
   const dt = clock.getDelta();
-  if (autorotate && activeComponent) {
-    activeComponent.rotation.y += dt * 0.5;
-  }
+  tweens.update(dt * 1000);
   controls.update();
   renderer.render(scene, camera);
   requestAnimationFrame(tick);
 }
 
-document.getElementById('toggle-info').addEventListener('click', () => {
-  document.getElementById('info-panel').classList.toggle('collapsed');
-});
-
-document.querySelector('[data-action="reset"]').addEventListener('click', () => {
-  camera.position.set(5, 3.5, 6);
-  controls.target.set(0, 0.5, 0);
-  if (activeComponent) activeComponent.rotation.set(0, 0, 0);
-});
-
-document.getElementById('autorotate').addEventListener('change', (e) => {
-  autorotate = e.target.checked;
-});
-
-document.getElementById('wireframe').addEventListener('change', (e) => {
-  wireframe = e.target.checked;
-  applyWireframe();
-});
-
-buildSidebar();
-loadComponent('engine');
+// Initial UI
+renderSidebar();
+showInfo(null);
 tick();

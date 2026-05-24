@@ -3,7 +3,7 @@
 <head>
   <meta charset="UTF-8" />
   <meta name="viewport" content="width=device-width, initial-scale=1.0" />
-  <title>3D Анатомия автомобиля — компоненты и агрегаты</title>
+  <title>3D Анатомия автомобиля</title>
   <link rel="stylesheet" href="styles.css" />
   <script type="importmap">
     {
@@ -18,45 +18,65 @@
   <aside id="sidebar">
     <header>
       <h1>Анатомия<br/>автомобиля</h1>
-      <p class="subtitle">Интерактивный 3D-каталог узлов и агрегатов</p>
+      <p class="subtitle">Кликайте по деталям машины или выбирайте их слева</p>
     </header>
     <nav id="component-list"></nav>
     <footer>
-      <p class="hint">ЛКМ — вращение · ПКМ — панорама · колёсико — зум</p>
+      <p class="hint">ЛКМ — вращение · ПКМ — панорама · колёсико — зум · Esc — назад</p>
     </footer>
   </aside>
 
   <main id="viewer">
     <canvas id="canvas"></canvas>
+
     <div id="overlay">
       <div id="component-title">
-        <h2 id="title">—</h2>
-        <span id="category">—</span>
+        <h2 id="title">Анатомия автомобиля</h2>
+        <span id="category">выберите деталь</span>
       </div>
       <button id="toggle-info" title="Свернуть/развернуть описание">i</button>
     </div>
+
     <section id="info-panel">
       <article>
-        <h3>Что это такое</h3>
-        <p id="what">—</p>
+        <h3>Что это</h3>
+        <p id="what"></p>
       </article>
       <article>
-        <h3>Как это работает</h3>
-        <p id="how">—</p>
+        <h3>Как работает</h3>
+        <p id="how"></p>
       </article>
       <article>
-        <h3>Зачем это нужно</h3>
-        <p id="why">—</p>
+        <h3>Зачем нужно</h3>
+        <p id="why"></p>
       </article>
-      <article id="specs-block">
-        <h3>Характерные параметры</h3>
-        <ul id="specs"></ul>
+      <article>
+        <h3>Интересный факт</h3>
+        <p id="facts"></p>
       </article>
+      <article>
+        <h3>Типичные неисправности</h3>
+        <p id="issues"></p>
+      </article>
+      <button id="detail-btn" class="primary" style="display:none">Подробный 3D-разрез</button>
     </section>
+
     <div id="controls">
-      <button data-action="reset">Сбросить вид</button>
+      <button id="hood-toggle">Открыть капот</button>
+      <button id="reset-view">Сбросить вид</button>
       <label><input type="checkbox" id="autorotate" /> Автоповорот</label>
       <label><input type="checkbox" id="wireframe" /> Каркас</label>
+    </div>
+
+    <div id="detail-overlay">
+      <div id="detail-header">
+        <div>
+          <span class="badge">Подробный режим</span>
+          <h2 id="detail-name">—</h2>
+        </div>
+        <button id="detail-close">Назад · Esc</button>
+      </div>
+      <div id="detail-info"></div>
     </div>
   </main>
 
