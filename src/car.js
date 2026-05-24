@@ -20,10 +20,19 @@ const COLORS = {
 
 function makeMats() {
   return {
-    paint: new THREE.MeshStandardMaterial({ color: COLORS.paint, metalness: 0.55, roughness: 0.32 }),
-    paintDark: new THREE.MeshStandardMaterial({ color: COLORS.paintDark, metalness: 0.55, roughness: 0.42 }),
+    // Body paint uses clearcoat for the lacquered-metal sheen (matters a lot
+    // visually, modest perf cost). Single shared instance is reused across
+    // all painted body panels to keep draw-call sorting cheap.
+    paint: new THREE.MeshPhysicalMaterial({
+      color: COLORS.paint, metalness: 0.55, roughness: 0.35,
+      clearcoat: 1.0, clearcoatRoughness: 0.08,
+    }),
+    paintDark: new THREE.MeshPhysicalMaterial({
+      color: COLORS.paintDark, metalness: 0.55, roughness: 0.42,
+      clearcoat: 0.8, clearcoatRoughness: 0.12,
+    }),
     trim: new THREE.MeshStandardMaterial({ color: COLORS.trim, metalness: 0.25, roughness: 0.75 }),
-    chrome: new THREE.MeshStandardMaterial({ color: COLORS.chrome, metalness: 1.0, roughness: 0.1 }),
+    chrome: new THREE.MeshStandardMaterial({ color: COLORS.chrome, metalness: 1.0, roughness: 0.08 }),
     glass: new THREE.MeshPhysicalMaterial({
       color: COLORS.glass, metalness: 0.05, roughness: 0.05,
       transmission: 0.55, transparent: true, opacity: 0.55, thickness: 0.05,
@@ -62,28 +71,29 @@ function markPart(group, meta) {
 }
 
 // ---- WHEEL (car-scale, smaller than catalog wheel) ----------------------
+// Segment counts kept low (32/16) — wheels are present in 4 copies.
 function buildCarWheel(M) {
   const g = new THREE.Group();
   const tireR = 0.38, tireT = 0.22, rimR = 0.27;
 
-  const tire = new THREE.Mesh(new THREE.CylinderGeometry(tireR, tireR, tireT, 48), M.rubber);
+  const tire = new THREE.Mesh(new THREE.CylinderGeometry(tireR, tireR, tireT, 32), M.rubber);
   tire.rotation.z = Math.PI / 2;
   g.add(tire);
 
   // Sidewall taper
   for (let s = -1; s <= 1; s += 2) {
-    const side = new THREE.Mesh(new THREE.CylinderGeometry(tireR * 0.96, rimR + 0.01, 0.02, 48), M.rubber);
+    const side = new THREE.Mesh(new THREE.CylinderGeometry(tireR * 0.96, rimR + 0.01, 0.02, 32), M.rubber);
     side.rotation.z = Math.PI / 2;
     side.position.x = s * (tireT / 2 - 0.01);
     g.add(side);
   }
 
   // Rim
-  const rim = new THREE.Mesh(new THREE.CylinderGeometry(rimR, rimR, tireT - 0.03, 48), M.alum);
+  const rim = new THREE.Mesh(new THREE.CylinderGeometry(rimR, rimR, tireT - 0.03, 32), M.alum);
   rim.rotation.z = Math.PI / 2; g.add(rim);
   // Rim lip
   for (let s = -1; s <= 1; s += 2) {
-    const lip = new THREE.Mesh(new THREE.TorusGeometry(rimR + 0.01, 0.012, 8, 48), M.chrome);
+    const lip = new THREE.Mesh(new THREE.TorusGeometry(rimR + 0.01, 0.012, 6, 24), M.chrome);
     lip.rotation.y = Math.PI / 2;
     lip.position.x = s * (tireT / 2 - 0.02); g.add(lip);
   }
@@ -95,7 +105,7 @@ function buildCarWheel(M) {
     spoke.rotation.x = a; g.add(spoke);
   }
   // Hub cap
-  const cap = new THREE.Mesh(new THREE.CylinderGeometry(0.07, 0.07, tireT - 0.04, 24), M.chrome);
+  const cap = new THREE.Mesh(new THREE.CylinderGeometry(0.07, 0.07, tireT - 0.04, 16), M.chrome);
   cap.rotation.z = Math.PI / 2; g.add(cap);
 
   return g;
@@ -104,7 +114,7 @@ function buildCarWheel(M) {
 // ---- BRAKE DISC visible behind the wheel --------------------------------
 function buildBrakeAssembly(M) {
   const g = new THREE.Group();
-  const disc = new THREE.Mesh(new THREE.CylinderGeometry(0.25, 0.25, 0.04, 48), M.discRotor);
+  const disc = new THREE.Mesh(new THREE.CylinderGeometry(0.25, 0.25, 0.04, 32), M.discRotor);
   disc.rotation.z = Math.PI / 2; g.add(disc);
   // Caliper
   const caliper = new THREE.Mesh(new THREE.BoxGeometry(0.04, 0.22, 0.18), M.caliperRed);
@@ -563,12 +573,21 @@ export function buildCar() {
   // Door cut lines (decorative dark seams) — drawn as thin dark planes
   // (Skipped; visual seams from rounded boxes are enough)
 
-  // ---- shadow casting ---------------------------------------------------
+  // ---- Shadow strategy: only larger structural parts cast shadows.
+  // Tiny meshes (lug nuts, handles, ribs, bolts, grille slats, fan blades)
+  // contribute almost nothing visually but multiply shadow-pass cost.
   car.traverse((c) => {
-    if (c.isMesh) {
-      c.castShadow = true;
-      c.receiveShadow = true;
-    }
+    if (!c.isMesh) return;
+    const g = c.geometry;
+    if (!g) return;
+    g.computeBoundingSphere();
+    const radius = g.boundingSphere?.radius ?? 0;
+    // Transparent glass never casts shadow (looks wrong + expensive).
+    const isGlass = c.material && c.material.transparent && c.material.transmission;
+    // Heuristic: only cast shadow if the mesh has reasonable extent.
+    c.castShadow = !isGlass && radius > 0.18;
+    c.receiveShadow = false;
+    c.frustumCulled = true;
   });
 
   // Record rest position for every clickable part. Rest rotation is

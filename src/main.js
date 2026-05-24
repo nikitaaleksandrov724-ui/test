@@ -12,7 +12,9 @@ import { TweenManager, tweenObject } from './anim.js';
 
 const canvas = document.getElementById('canvas');
 const renderer = new THREE.WebGLRenderer({ canvas, antialias: true, powerPreference: 'high-performance' });
-renderer.setPixelRatio(Math.min(window.devicePixelRatio, 2));
+// Pixel ratio capped at 1.5: HiDPI screens otherwise quadruple shading cost
+// for no visual gain at this scene complexity.
+renderer.setPixelRatio(Math.min(window.devicePixelRatio, 1.5));
 renderer.outputColorSpace = THREE.SRGBColorSpace;
 renderer.toneMapping = THREE.ACESFilmicToneMapping;
 renderer.toneMappingExposure = 1.05;
@@ -35,29 +37,31 @@ controls.minDistance = 1.2;
 controls.maxDistance = 30;
 controls.target.set(0, 1, 0);
 
-// Lights
+// Lights — single shadow-casting key light, smaller map for perf
 const keyLight = new THREE.DirectionalLight(0xfff1d6, 2.5);
 keyLight.position.set(7, 10, 6);
 keyLight.castShadow = true;
-keyLight.shadow.mapSize.set(2048, 2048);
-keyLight.shadow.camera.left = -10;
-keyLight.shadow.camera.right = 10;
-keyLight.shadow.camera.top = 10;
-keyLight.shadow.camera.bottom = -10;
+keyLight.shadow.mapSize.set(1024, 1024); // halved from 2048 — biggest single FPS win after raycaster fix
+keyLight.shadow.camera.left = -7;
+keyLight.shadow.camera.right = 7;
+keyLight.shadow.camera.top = 6;
+keyLight.shadow.camera.bottom = -4;
 keyLight.shadow.camera.near = 0.5;
-keyLight.shadow.camera.far = 35;
+keyLight.shadow.camera.far = 25;
 keyLight.shadow.bias = -0.0005;
 keyLight.shadow.normalBias = 0.02;
 scene.add(keyLight);
 
-scene.add(new THREE.DirectionalLight(0x88a8ff, 0.7).translateOnAxis(new THREE.Vector3(-1, 0.5, -0.5).normalize(), 5));
-const fill2 = new THREE.DirectionalLight(0xffb072, 0.85);
-fill2.position.set(-3, 3, 7); scene.add(fill2);
+// Fill / rim — no shadows (we only need shadows from one direction)
+const fillLight = new THREE.DirectionalLight(0x88a8ff, 0.7);
+fillLight.position.set(-5, 4, -3); scene.add(fillLight);
+const rimLight = new THREE.DirectionalLight(0xffb072, 0.85);
+rimLight.position.set(-3, 3, 7); scene.add(rimLight);
 scene.add(new THREE.AmbientLight(0xffffff, 0.18));
 
-// Floor
+// Floor — coarser segments
 const floor = new THREE.Mesh(
-  new THREE.CircleGeometry(25, 64),
+  new THREE.CircleGeometry(20, 48),
   new THREE.MeshStandardMaterial({ color: 0x141821, roughness: 0.6, metalness: 0.25 }),
 );
 floor.rotation.x = -Math.PI / 2;
@@ -65,7 +69,8 @@ floor.position.y = 0;
 floor.receiveShadow = true;
 scene.add(floor);
 
-const grid = new THREE.GridHelper(40, 80, 0x1f2733, 0x161b23);
+// Grid — 30 divisions instead of 80
+const grid = new THREE.GridHelper(30, 30, 0x1f2733, 0x161b23);
 grid.material.transparent = true;
 grid.material.opacity = 0.45;
 grid.position.y = 0.001;
@@ -516,6 +521,8 @@ function exitDetailMode() {
 // ============================================================
 
 let hoverPart = null;
+let lastHoverRaycast = 0;
+const HOVER_RAYCAST_MIN_INTERVAL = 80; // ms — throttle hover raycast
 
 function updateMouse(ev) {
   const rect = canvas.getBoundingClientRect();
@@ -525,6 +532,15 @@ function updateMouse(ev) {
 
 canvas.addEventListener('pointermove', (ev) => {
   if (state.mode !== 'car') return;
+  // Critical perf fix: do NOT raycast while a button is held (the user is
+  // orbiting/panning the camera). Raycasting every pointermove during drag
+  // was the dominant cause of low FPS — recursively intersecting dozens of
+  // part groups on every mouse delta.
+  if (ev.buttons !== 0) return;
+  const now = performance.now();
+  if (now - lastHoverRaycast < HOVER_RAYCAST_MIN_INTERVAL) return;
+  lastHoverRaycast = now;
+
   updateMouse(ev);
   raycaster.setFromCamera(mouse, camera);
   const hits = raycaster.intersectObjects(pickerObjects(), true);
@@ -628,13 +644,38 @@ function resize() {
   }
 }
 
+// Lightweight FPS counter, toggled with the "F" key.
+const fpsEl = document.getElementById('fps');
+let fpsFrames = 0;
+let fpsLastT = performance.now();
+let fpsVisible = false;
+
+window.addEventListener('keydown', (ev) => {
+  if (ev.key === 'f' || ev.key === 'F') {
+    fpsVisible = !fpsVisible;
+    fpsEl.style.display = fpsVisible ? 'block' : 'none';
+  }
+});
+
 const clock = new THREE.Clock();
 function tick() {
   resize();
   const dt = clock.getDelta();
-  tweens.update(dt * 1000);
+  if (tweens.list.length) tweens.update(dt * 1000);
   controls.update();
   renderer.render(scene, camera);
+
+  if (fpsVisible) {
+    fpsFrames++;
+    const now = performance.now();
+    if (now - fpsLastT >= 500) {
+      const fps = (fpsFrames * 1000) / (now - fpsLastT);
+      fpsEl.textContent = `${fps.toFixed(0)} FPS · draws ${renderer.info.render.calls}`;
+      fpsFrames = 0;
+      fpsLastT = now;
+    }
+  }
+
   requestAnimationFrame(tick);
 }
 
